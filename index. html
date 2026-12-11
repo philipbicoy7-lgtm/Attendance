@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Face Attendance</title>
+<style>
+:root{--bg:#e9f1f3;--ink:#12303a;--mut:#5b7480;--card:#fff;--ac:#0f766e;--ac2:#fde68a;--line:#c5d6db}
+@media (prefers-color-scheme:dark){:root{--bg:#10242b;--ink:#e6f1f3;--mut:#9fb6be;--card:#173640;--ac:#5eead4;--ac2:#78350f;--line:#2c4b56}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.4}
+main{max-width:480px;margin:0 auto;padding:16px 16px 40px}
+h1{font-size:1.4rem;margin:4px 0 2px}
+#status{margin:0 0 12px;color:var(--mut);min-height:1.4em}
+.cam{position:relative;aspect-ratio:3/4;background:#000;border-radius:6px;overflow:hidden}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cam i{position:absolute;width:34px;height:34px;border:4px solid var(--ac2);z-index:2}
+.cam i:nth-of-type(1){top:10px;left:10px;border-right:0;border-bottom:0}
+.cam i:nth-of-type(2){top:10px;right:10px;border-left:0;border-bottom:0}
+.cam i:nth-of-type(3){bottom:10px;left:10px;border-right:0;border-top:0}
+.cam i:nth-of-type(4){bottom:10px;right:10px;border-left:0;border-top:0}
+nav{display:flex;margin:14px 0;border-bottom:2px solid var(--line)}
+nav button{flex:1;background:none;border:0;padding:12px 4px;color:var(--mut);font-size:1rem;border-bottom:3px solid transparent;margin-bottom:-2px}
+nav button[aria-selected=true]{color:var(--ink);font-weight:700;border-color:var(--ac)}
+.panel{display:none}.panel.show{display:block}
+input{width:100%;padding:12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:1rem;margin-bottom:10px}
+.btn{width:100%;padding:14px;border:0;border-radius:6px;background:var(--ac);color:#fff;font-size:1rem;font-weight:700;margin-bottom:8px}
+@media (prefers-color-scheme:dark){.btn{color:#06302b}}
+.btn.alt{background:var(--card);color:var(--ink);border:1px solid var(--line);font-weight:500}
+ul{list-style:none;padding:0;margin:8px 0}
+li{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+li span:last-child{color:var(--mut);font-size:.9rem;text-align:right}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ac2);outline-offset:2px}
+.empty{color:var(--mut);padding:12px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Face Attendance</h1>
+<p id="status">Loading face models…</p>
+
+<div class="cam">
+  <video id="v" playsinline muted></video>
+  <canvas id="c"></canvas>
+  <i></i><i></i><i></i><i></i>
+</div>
+
+<nav role="tablist">
+  <button role="tab" aria-selected="true" data-p="p1">Scan</button>
+  <button role="tab" aria-selected="false" data-p="p2">Register</button>
+  <button role="tab" aria-selected="false" data-p="p3">Attendance</button>
+</nav>
+
+<section id="p1" class="panel show">
+  <button class="btn" id="scan">Start scanning</button>
+  <p class="empty" id="count"></p>
+</section>
+
+<section id="p2" class="panel">
+  <input id="name" placeholder="Student name" autocomplete="off">
+  <button class="btn" id="reg">Save face</button>
+  <p class="empty">Tip: save 2–3 photos per student (different angles) for better matching.</p>
+  <ul id="students"></ul>
+</section>
+
+<section id="p3" class="panel">
+  <button class="btn" id="csv">Download list (CSV)</button>
+  <button class="btn alt" id="clear">Clear attendance</button>
+  <ul id="log"></ul>
+</section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/';
+let faces = {}, log = [], timer = null, ready = false;
+
+try {
+  faces = JSON.parse(localStorage.getItem('faces') || '{}');
+  log = JSON.parse(localStorage.getItem('log') || '[]');
+} catch (e) {}
+const save = () => {
+  try {
+    localStorage.setItem('faces', JSON.stringify(faces));
+    localStorage.setItem('log', JSON.stringify(log));
+  } catch (e) {}
+};
+const say = t => $('status').textContent = t;
+const opts = () => new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+const detect = () => faceapi.detectSingleFace($('v'), opts()).withFaceLandmarks(true).withFaceDescriptor();
+
+async function init() {
+  try {
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODELS),
+      faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODELS),
+      faceapi.nets.faceRecognitionNet.loadFromUri(MODELS)
+    ]);
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+    $('v').srcObject = s;
+    await $('v').play();
+    ready = true;
+    say(Object.keys(faces).length ? 'Ready. Tap Start scanning.' : 'Ready. Go to Register and save a face first.');
+  } catch (e) {
+    say('Could not start: ' + e.message + '. Open this page over https, allow the camera, and check your internet.');
+  }
+}
+
+function render() {
+  const names = Object.keys(faces);
+  $('count').textContent = names.length + ' student' + (names.length === 1 ? '' : 's') + ' registered';
+  const S = $('students'); S.innerHTML = '';
+  names.forEach(n => {
+    const li = document.createElement('li');
+    const a = document.createElement('span'); a.textContent = n;
+    const b = document.createElement('span'); b.textContent = faces[n].length + ' photo(s)';
+    li.append(a, b); S.appendChild(li);
+  });
+  const L = $('log'); L.innerHTML = '';
+  if (!log.length) { const p = document.createElement('li'); p.className = 'empty'; p.textContent = 'No one marked present yet.'; L.appendChild(p); }
+  log.forEach(l => {
+    const li = document.createElement('li');
+    const a = document.createElement('span'); a.textContent = l.name;
+    const b = document.createElement('span'); b.textContent = l.date + ' ' + l.time;
+    li.append(a, b); L.appendChild(li);
+  });
+}
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-selected', x === b));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('show', p.id === b.dataset.p));
+});
+
+$('reg').onclick = async () => {
+  const n = $('name').value.trim();
+  if (!ready) return say('Still loading. Wait a moment.');
+  if (!n) return say('Type the student name first.');
+  const d = await detect();
+  if (!d) return say('No face found. Look straight at the camera.');
+  (faces[n] = faces[n] || []).push(Array.from(d.descriptor));
+  save(); render(); $('name').value = '';
+  say('Saved ' + n + ' (' + faces[n].length + ' photo' + (faces[n].length > 1 ? 's' : '') + ').');
+};
+
+$('scan').onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $('scan').textContent = 'Start scanning'; return say('Scanning stopped.'); }
+  if (!ready) return say('Still loading. Wait a moment.');
+  const names = Object.keys(faces);
+  if (!names.length) return say('Register at least one student first.');
+  const matcher = new faceapi.FaceMatcher(
+    names.map(n => new faceapi.LabeledFaceDescriptors(n, faces[n].map(a => new Float32Array(a)))), 0.5);
+  $('scan').textContent = 'Stop scanning';
+  say('Scanning…');
+  timer = setInterval(async () => {
+    const d = await detect();
+    if (!d) return say('Scanning… no face in view.');
+    const r = matcher.findBestMatch(d.descriptor);
+    if (r.label === 'unknown') return say('Face not recognized.');
+    const now = new Date(), date = now.toLocaleDateString();
+    if (!log.some(l => l.name === r.label && l.date === date)) {
+      log.unshift({ name: r.label, date, time: now.toLocaleTimeString() });
+      save(); render(); say(r.label + ' marked present.');
+    } else say(r.label + ' is already marked present today.');
+  }, 800);
+};
+
+$('csv').onclick = () => {
+  const t = 'Name,Date,Time\n' + log.map(l => [l.name, l.date, l.time].join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([t], { type: 'text/csv' }));
+  a.download = 'attendance.csv'; a.click();
+};
+
+$('clear').onclick = () => {
+  if (confirm('Clear the whole attendance list?')) { log = []; save(); render(); }
+};
+
+render();
+init();
+</script>
+</body>
+</html>
